@@ -1,0 +1,27 @@
+# HDL simulation outputs
+*.vcd
+*.vvp
+*.vvp.out
+*.log
+
+# Vivado-generated files
+vivado_*
+.vivado/
+*.jou
+*.str
+*.xpr
+*.runs/
+*.cache/
+*.hw/
+*.ip_user_files/
+
+# MATLAB files and generated output
+*.asv
+*.m~
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*~
