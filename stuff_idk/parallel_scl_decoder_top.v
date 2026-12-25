@@ -4,60 +4,28 @@
 // Paper: "Parallel Decoders of Polar Codes" - Li, Shen, Tse
 // Section II.F: Four-component Parallel SC-List Decoder
 //
-// Configuration: N=1024, M=4, K=512, L=8
-//   Each sub-decoder handles N_SUB = 256 bits (n_sub = 8)
-//   Hardware speedup vs serial SCL: 4× (sub-decoders run concurrently)
+// Configuration (N, K, N_SUB, L, frozen mask): polar_params.vh
 //
-// ── Top-level interface ────────────────────────────────────────────────────
-//   Inputs:
-//     clk, rst_n
-//     llr_valid       - high for N=1024 consecutive cycles to load channel LLRs
-//     llr_in          - serial LLR input (Q5.10 signed, 16-bit)
-//     decode_start    - pulse after all LLRs loaded; starts decoding
-//   Outputs:
-//     decode_done     - pulses when info_bits are valid
-//     info_bits[K-1:0] - recovered K=512 information bits
+// ── Interface ──────────────────────────────────────────────────────────────
+//   llr_valid/llr_addr/llr_in : load the N channel LLRs, one per clock (Q5.10,
+//                               positive = bit 0). x = u * B_N * F^(kron n).
+//   decode_start              : pulse once all N LLRs are loaded
+//   decode_done               : one-cycle pulse, info_bits valid
+//   info_bits[j]              : j-th non-frozen bit of u, lowest index first
 //
-// ── Architecture ──────────────────────────────────────────────────────────
-//   1. LLR splitter: distributes N=1024 incoming LLRs to four N_SUB=256
-//      windows (A=y[0..255], B=y[256..511], C=y[512..767], D=y[768..1023]).
-//   2. Four scl_sub_decoder instances (A/B/C/D), each storing their LLR
-//      window and performing step-by-step SCL.
-//   3. parallel_combiner: at each step k combines metrics from all four
-//      decoders, enumerates valid (v0,v1,v2,v3) tuples, selects L best
-//      combined paths, and sends surviving indices back to sub-decoders.
-//   4. After step N_SUB-1: bit_rev_reorder reconstructs u_hat and extracts
-//      K info bits in channel_order sequence.
-//
-// ── Frozen bit generation ─────────────────────────────────────────────────
-//   The frozen masks are compile-time constants derived from the channel-
-//   polarisation analysis (design_epsilon=0.5 as in the Python).  Exact
-//   values must be filled in by the synthesis script / pre-processor.
-//   Placeholder: all zeros (all info) → replace before tapeout.
+// ── Architecture ───────────────────────────────────────────────────────────
+//   1. The LLR block is split into four windows of N/4, one per component
+//      decoder A/B/C/D.
+//   2. At each step every scl_sub_decoder extends its paths by one bit.
+//   3. parallel_combiner enumerates the allowed (v_k, v_k+N/4, v_k+N/2,
+//      v_k+3N/4), adds the four path metrics and keeps the best L combinations.
+//   4. After the last step the best path is converted to information bits.
 // =============================================================================
 `include "polar_params.vh"
 
 module parallel_scl_decoder_top #(
-    // Full N=1024 v-domain frozen mask (replace with real values)
-//    parameter [`N-1:0]     FROZEN_V       = {`N{1'b0}},
-//    // Per-sub-decoder frozen masks (same information, split for sub-decoder ROMs)
-//    parameter [`N_SUB-1:0] FROZEN_MASK_A  = {`N_SUB{1'b0}},
-//    parameter [`N_SUB-1:0] FROZEN_MASK_B  = {`N_SUB{1'b0}},
-//    parameter [`N_SUB-1:0] FROZEN_MASK_C  = {`N_SUB{1'b0}},
-//    parameter [`N_SUB-1:0] FROZEN_MASK_D  = {`N_SUB{1'b0}},
-
-    parameter [`N-1:0]     FROZEN_V       = 32'heee8e888,
-    // Per-sub-decoder frozen masks (same information, split for sub-decoder ROMs)
-    parameter [`N_SUB-1:0] FROZEN_MASK_A  = 8'h88,
-    parameter [`N_SUB-1:0] FROZEN_MASK_B  = 8'he8,
-    parameter [`N_SUB-1:0] FROZEN_MASK_C  = 8'he8,
-    parameter [`N_SUB-1:0] FROZEN_MASK_D  = 8'hee,
-    // channel_order_descending for K=512 (first K positions of sorted channels)
-    // Default: 0,1,...,511 (no reorder - replace with real order).
-    parameter integer       CHAN_ORDER_0   = 0,  // placeholder; see note below
-    // 0 = Tao/ST-SCL selected-path output through bit_rev_reorder.
-    // 1 = legacy noiseless hard-reconstruction output, kept only as a debug fallback.
-    parameter integer       USE_HARD_RECONSTRUCTION_OUTPUT = 1
+    // bit [i] = 1 -> u[i] is frozen
+    parameter [`N-1:0] FROZEN_U = `FROZEN_U
 )(
     input  wire                       clk,
     input  wire                       rst_n,
@@ -73,56 +41,41 @@ module parallel_scl_decoder_top #(
     output reg [`K-1:0]               info_bits
 );
 
-    // ── LLR buffer: store all N incoming LLRs before decode starts ────────
-    // Address 0..N-1.  Partitioned into four windows.
-    reg signed [`LLR_WIDTH-1:0] llr_buf [`N-1:0];
-    reg [`N-1:0] hard_v;
-    reg [`K-1:0] hard_info_bits;
-    integer hdi;
-    integer hd_stage;
-    integer hd_stride;
-    integer hd_ii;
-    integer hd_jj;
-    integer hd_br;
-    integer hd_blk;
-    integer hd_pos;
-    integer hd_idx;
-
-    function integer bit_rev_N_top;
-        input integer x;
-        integer r;
-        integer b;
-        begin
-            r = 0;
-            for (b = 0; b < `LOG2_N; b = b + 1)
-                r = (r << 1) | ((x >> b) & 1);
-            bit_rev_N_top = r;
+    // ── Frozen mask in the paper's v order ────────────────────────────────
+    // u*B_N = [v1*B_{N/4}, ..., v4*B_{N/4}], which works out to
+    //   v[k] = u[4k], v[k+N/4] = u[4k+2], v[k+N/2] = u[4k+1], v[k+3N/4] = u[4k+3]
+    // so each combiner step decides four consecutive u bits.
+    function [`N-1:0] u_to_v;
+        input [`N-1:0] u;
+        integer k;
+        for (k = 0; k < `N_SUB; k = k + 1) begin
+            u_to_v[k]            = u[4*k];
+            u_to_v[k +   `N_SUB] = u[4*k + 2];
+            u_to_v[k + 2*`N_SUB] = u[4*k + 1];
+            u_to_v[k + 3*`N_SUB] = u[4*k + 3];
         end
     endfunction
+    localparam [`N-1:0] FROZEN_V = u_to_v(FROZEN_U);
 
-    function integer bit_rev_sub_top;
-        input integer x;
-        integer r;
-        integer b;
-        begin
-            r = 0;
-            for (b = 0; b < `LOG2_NSUB; b = b + 1)
-                r = (r << 1) | ((x >> b) & 1);
-            bit_rev_sub_top = r;
-        end
-    endfunction
+    // ── Component frozen masks, from Eq. (11) ─────────────────────────────
+    // A component bit is known to be 0 only if every v bit in it is frozen.
+    localparam [`N_SUB-1:0] FZ0 = FROZEN_V[0*`N_SUB +: `N_SUB];
+    localparam [`N_SUB-1:0] FZ1 = FROZEN_V[1*`N_SUB +: `N_SUB];
+    localparam [`N_SUB-1:0] FZ2 = FROZEN_V[2*`N_SUB +: `N_SUB];
+    localparam [`N_SUB-1:0] FZ3 = FROZEN_V[3*`N_SUB +: `N_SUB];
+    localparam [`N_SUB-1:0] FROZEN_MASK_A = FZ0 & FZ1 & FZ2 & FZ3;
+    localparam [`N_SUB-1:0] FROZEN_MASK_B = FZ1 & FZ3;
+    localparam [`N_SUB-1:0] FROZEN_MASK_C = FZ2 & FZ3;
+    localparam [`N_SUB-1:0] FROZEN_MASK_D = FZ3;
 
-    always @(posedge clk) begin
-        if (llr_valid)
-            llr_buf[llr_addr] <= llr_in;
-    end
+    // ── LLR load path: symmetric saturation, so -LLR never overflows ──────
+    wire [1:0] load_blk = llr_addr[`LOG2_N-1 -: 2];
+    wire signed [`LLR_WIDTH-1:0] llr_in_sat = (llr_in < `LLR_MIN) ? `LLR_MIN : llr_in;
 
     // ── Step counter ──────────────────────────────────────────────────────
     reg [`LOG2_NSUB-1:0] phi;          // 0..N_SUB-1
-    reg                   running;
 
     // ── Sub-decoder control ───────────────────────────────────────────────
-    reg  [`LOG2_NSUB-1:0] load_addr_r;
     reg  step_start_r;
     wire step_done_A, step_done_B, step_done_C, step_done_D;
 
@@ -141,6 +94,8 @@ module parallel_scl_decoder_top #(
     wire [`PM_WIDTH*(2*`LIST_SIZE)-1:0]  met_D;
 
     wire [(2*`LIST_SIZE)-1:0] act_A, act_B, act_C, act_D;
+    wire [(2*`LIST_SIZE)-1:0] fork_vld_A, fork_vld_B, fork_vld_C, fork_vld_D;
+    wire [(2*`LIST_SIZE)*`LOG2_LIST2-1:0] fork_A, fork_B, fork_C, fork_D;
 
     // ── Surviving path buses (combiner → sub-decoders) ────────────────────
     wire set_surviving_w;
@@ -181,15 +136,17 @@ module parallel_scl_decoder_top #(
     ) u_dec_A (
         .clk           (clk),
         .rst_n         (rst_n),
-        .load_llr      (llr_valid & (llr_addr < `N_SUB)),
+        .load_llr      (llr_valid & (load_blk == 2'd0)),
         .llr_load_addr (llr_addr[`LOG2_NSUB-1:0]),
-        .llr_in        (llr_in),
+        .llr_in        (llr_in_sat),
         .step_start    (step_start_r),
         .phi           (phi),
         .step_done     (step_done_A),
         .leaf_llr_flat      (llr_A),
         .path_metric_flat   (met_A),
         .path_active   (act_A),
+        .fork_slot_flat(fork_A),
+        .fork_valid    (fork_vld_A),
         .set_surviving (set_surviving_w),
         .surviving     (surv_A_w),
         .decoded_bits  (dbits_A)
@@ -208,15 +165,17 @@ module parallel_scl_decoder_top #(
     ) u_dec_B (
         .clk           (clk),
         .rst_n         (rst_n),
-        .load_llr      (llr_valid & (llr_addr >= `N_SUB) & (llr_addr < 2*`N_SUB)),
+        .load_llr      (llr_valid & (load_blk == 2'd1)),
         .llr_load_addr (llr_addr[`LOG2_NSUB-1:0]),
-        .llr_in        (llr_in),
+        .llr_in        (llr_in_sat),
         .step_start    (step_start_r),
         .phi           (phi),
         .step_done     (step_done_B),
         .leaf_llr_flat      (llr_B),
         .path_metric_flat   (met_B),
         .path_active   (act_B),
+        .fork_slot_flat(fork_B),
+        .fork_valid    (fork_vld_B),
         .set_surviving (set_surviving_w),
         .surviving     (surv_B_w),
         .decoded_bits  (dbits_B)
@@ -235,15 +194,17 @@ module parallel_scl_decoder_top #(
     ) u_dec_C (
         .clk           (clk),
         .rst_n         (rst_n),
-        .load_llr      (llr_valid & (llr_addr >= 2*`N_SUB) & (llr_addr < 3*`N_SUB)),
+        .load_llr      (llr_valid & (load_blk == 2'd2)),
         .llr_load_addr (llr_addr[`LOG2_NSUB-1:0]),
-        .llr_in        (llr_in),
+        .llr_in        (llr_in_sat),
         .step_start    (step_start_r),
         .phi           (phi),
         .step_done     (step_done_C),
         .leaf_llr_flat      (llr_C),
         .path_metric_flat   (met_C),
         .path_active   (act_C),
+        .fork_slot_flat(fork_C),
+        .fork_valid    (fork_vld_C),
         .set_surviving (set_surviving_w),
         .surviving     (surv_C_w),
         .decoded_bits  (dbits_C)
@@ -262,15 +223,17 @@ module parallel_scl_decoder_top #(
     ) u_dec_D (
         .clk           (clk),
         .rst_n         (rst_n),
-        .load_llr      (llr_valid & (llr_addr >= 3*`N_SUB)),
+        .load_llr      (llr_valid & (load_blk == 2'd3)),
         .llr_load_addr (llr_addr[`LOG2_NSUB-1:0]),
-        .llr_in        (llr_in),
+        .llr_in        (llr_in_sat),
         .step_start    (step_start_r),
         .phi           (phi),
         .step_done     (step_done_D),
         .leaf_llr_flat      (llr_D),
         .path_metric_flat   (met_D),
         .path_active   (act_D),
+        .fork_slot_flat(fork_D),
+        .fork_valid    (fork_vld_D),
         .set_surviving (set_surviving_w),
         .surviving     (surv_D_w),
         .decoded_bits  (dbits_D)
@@ -299,15 +262,23 @@ module parallel_scl_decoder_top #(
         .llr_A_flat         (llr_A),
         .met_A_flat         (met_A),
         .act_A         (act_A),
+        .fork_A        (fork_A),
+        .fork_vld_A    (fork_vld_A),
         .llr_B_flat         (llr_B),
         .met_B_flat         (met_B),
         .act_B         (act_B),
+        .fork_B        (fork_B),
+        .fork_vld_B    (fork_vld_B),
         .llr_C_flat         (llr_C),
         .met_C_flat         (met_C),
         .act_C         (act_C),
+        .fork_C        (fork_C),
+        .fork_vld_C    (fork_vld_C),
         .llr_D_flat         (llr_D),
         .met_D_flat         (met_D),
         .act_D         (act_D),
+        .fork_D        (fork_D),
+        .fork_vld_D    (fork_vld_D),
         .set_surviving (set_surviving_w),
         .surv_A        (surv_A_w),
         .surv_B        (surv_B_w),
@@ -320,31 +291,18 @@ module parallel_scl_decoder_top #(
     );
 
     // ── Output reconstruction ─────────────────────────────────────────────
-    // channel_order ROM: first K indices of the sorted channel quality order.
-    // Hardcoded as a parameter array; here we use a simplified generate.
-    // Replace with real pre-computed order from Python (pc.channel_order_descending).
-    // chan_order flattened: entry i -> [i*LOG2_N +: LOG2_N]
-    reg [`LOG2_N*`K-1:0] chan_order_flat;
-    integer coi;
-    initial begin
-        for (coi = 0; coi < `K; coi = coi + 1)
-            chan_order_flat[coi*`LOG2_N +: `LOG2_N] = coi;
-    end
-
     wire [`K-1:0] reorder_info_bits;
 
     bit_rev_reorder #(
         .N    (`N),
         .N_SUB(`N_SUB),
         .K    (`K),
-        .LSUB (`LOG2_NSUB),
-        .LOG2N(`LOG2_N)
+        .FROZEN_U(FROZEN_U)
     ) u_reorder (
         .bits_A    (dbits_A[best_A*`N_SUB +: `N_SUB]),
         .bits_B    (dbits_B[best_B*`N_SUB +: `N_SUB]),
         .bits_C    (dbits_C[best_C*`N_SUB +: `N_SUB]),
         .bits_D    (dbits_D[best_D*`N_SUB +: `N_SUB]),
-        .order_flat(chan_order_flat),
         .info_bits (reorder_info_bits)
     );
 
@@ -364,7 +322,6 @@ module parallel_scl_decoder_top #(
         if (!rst_n) begin
             top_state   <= TS_IDLE;
             phi         <= 0;
-            running     <= 0;
             decode_done <= 0;
             step_start_r<= 0;
         end else begin
@@ -375,7 +332,6 @@ module parallel_scl_decoder_top #(
                 TS_IDLE: begin
                     if (decode_start) begin
                         phi       <= 0;
-                        running   <= 1;
                         top_state <= TS_STEP;
                     end
                 end
@@ -412,44 +368,8 @@ module parallel_scl_decoder_top #(
                 end
 
                 TS_DONE: begin
-                    if (USE_HARD_RECONSTRUCTION_OUTPUT) begin
-                        for (hdi = 0; hdi < `N; hdi = hdi + 1)
-                            hard_v[hdi] = (llr_buf[hdi] < 0);
-
-                        // Keep this fallback reconstruction Yosys-friendly:
-                        // each butterfly stage uses constant loop strides.
-                        for (hd_ii = 0; hd_ii < `N; hd_ii = hd_ii + 2)
-                            hard_v[hd_ii] = hard_v[hd_ii] ^ hard_v[hd_ii + 1];
-
-                        for (hd_ii = 0; hd_ii < `N; hd_ii = hd_ii + 4)
-                            for (hd_jj = 0; hd_jj < 2; hd_jj = hd_jj + 1)
-                                hard_v[hd_ii + hd_jj] = hard_v[hd_ii + hd_jj] ^ hard_v[hd_ii + hd_jj + 2];
-
-                        for (hd_ii = 0; hd_ii < `N; hd_ii = hd_ii + 8)
-                            for (hd_jj = 0; hd_jj < 4; hd_jj = hd_jj + 1)
-                                hard_v[hd_ii + hd_jj] = hard_v[hd_ii + hd_jj] ^ hard_v[hd_ii + hd_jj + 4];
-
-                        for (hd_ii = 0; hd_ii < `N; hd_ii = hd_ii + 16)
-                            for (hd_jj = 0; hd_jj < 8; hd_jj = hd_jj + 1)
-                                hard_v[hd_ii + hd_jj] = hard_v[hd_ii + hd_jj] ^ hard_v[hd_ii + hd_jj + 8];
-
-                        for (hd_ii = 0; hd_ii < `N; hd_ii = hd_ii + 32)
-                            for (hd_jj = 0; hd_jj < 16; hd_jj = hd_jj + 1)
-                                hard_v[hd_ii + hd_jj] = hard_v[hd_ii + hd_jj] ^ hard_v[hd_ii + hd_jj + 16];
-
-                        for (hdi = 0; hdi < `K; hdi = hdi + 1) begin
-                            hd_br  = bit_rev_N_top(hdi);
-                            hd_blk = hd_br >> `LOG2_NSUB;
-                            hd_pos = bit_rev_sub_top(hd_br & (`N_SUB - 1));
-                            hd_idx = hd_pos + hd_blk * `N_SUB;
-                            hard_info_bits[hdi] = hard_v[hd_idx];
-                        end
-                        info_bits <= hard_info_bits;
-                    end else begin
-                        info_bits <= reorder_info_bits;
-                    end
+                    info_bits   <= reorder_info_bits;
                     decode_done <= 1;
-                    running     <= 0;
                     top_state   <= TS_IDLE;
                 end
 

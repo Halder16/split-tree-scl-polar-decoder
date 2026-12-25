@@ -14,12 +14,7 @@
 `include "polar_params.vh"
 
 module parallel_scl_decoder_top_8frame_interleaved #(
-    parameter [`N-1:0]     FROZEN_V       = 32'heee8e888,
-    parameter [`N_SUB-1:0] FROZEN_MASK_A  = 8'h88,
-    parameter [`N_SUB-1:0] FROZEN_MASK_B  = 8'he8,
-    parameter [`N_SUB-1:0] FROZEN_MASK_C  = 8'he8,
-    parameter [`N_SUB-1:0] FROZEN_MASK_D  = 8'hee,
-    parameter integer      USE_HARD_RECONSTRUCTION_OUTPUT = 1
+    parameter [`N-1:0]     FROZEN_U       = `FROZEN_U
 )(
     input  wire                         clk,
     input  wire                         rst_n,
@@ -52,10 +47,7 @@ module parallel_scl_decoder_top_8frame_interleaved #(
     wire llr_valid_7 = llr_valid && (frame_sel == 3'd7);
 
     parallel_scl_decoder_top #(
-        .FROZEN_V(FROZEN_V), .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B), .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D),
-        .USE_HARD_RECONSTRUCTION_OUTPUT(USE_HARD_RECONSTRUCTION_OUTPUT)
+        .FROZEN_U(FROZEN_U)
     ) u_frame0 (
         .clk(clk), .rst_n(rst_n), .llr_valid(llr_valid_0), .llr_in(llr_in),
         .llr_addr(llr_addr), .decode_start(decode_start[0]),
@@ -63,10 +55,7 @@ module parallel_scl_decoder_top_8frame_interleaved #(
     );
 
     parallel_scl_decoder_top #(
-        .FROZEN_V(FROZEN_V), .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B), .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D),
-        .USE_HARD_RECONSTRUCTION_OUTPUT(USE_HARD_RECONSTRUCTION_OUTPUT)
+        .FROZEN_U(FROZEN_U)
     ) u_frame1 (
         .clk(clk), .rst_n(rst_n), .llr_valid(llr_valid_1), .llr_in(llr_in),
         .llr_addr(llr_addr), .decode_start(decode_start[1]),
@@ -74,10 +63,7 @@ module parallel_scl_decoder_top_8frame_interleaved #(
     );
 
     parallel_scl_decoder_top #(
-        .FROZEN_V(FROZEN_V), .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B), .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D),
-        .USE_HARD_RECONSTRUCTION_OUTPUT(USE_HARD_RECONSTRUCTION_OUTPUT)
+        .FROZEN_U(FROZEN_U)
     ) u_frame2 (
         .clk(clk), .rst_n(rst_n), .llr_valid(llr_valid_2), .llr_in(llr_in),
         .llr_addr(llr_addr), .decode_start(decode_start[2]),
@@ -85,10 +71,7 @@ module parallel_scl_decoder_top_8frame_interleaved #(
     );
 
     parallel_scl_decoder_top #(
-        .FROZEN_V(FROZEN_V), .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B), .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D),
-        .USE_HARD_RECONSTRUCTION_OUTPUT(USE_HARD_RECONSTRUCTION_OUTPUT)
+        .FROZEN_U(FROZEN_U)
     ) u_frame3 (
         .clk(clk), .rst_n(rst_n), .llr_valid(llr_valid_3), .llr_in(llr_in),
         .llr_addr(llr_addr), .decode_start(decode_start[3]),
@@ -96,10 +79,7 @@ module parallel_scl_decoder_top_8frame_interleaved #(
     );
 
     parallel_scl_decoder_top #(
-        .FROZEN_V(FROZEN_V), .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B), .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D),
-        .USE_HARD_RECONSTRUCTION_OUTPUT(USE_HARD_RECONSTRUCTION_OUTPUT)
+        .FROZEN_U(FROZEN_U)
     ) u_frame4 (
         .clk(clk), .rst_n(rst_n), .llr_valid(llr_valid_4), .llr_in(llr_in),
         .llr_addr(llr_addr), .decode_start(decode_start[4]),
@@ -107,10 +87,7 @@ module parallel_scl_decoder_top_8frame_interleaved #(
     );
 
     parallel_scl_decoder_top #(
-        .FROZEN_V(FROZEN_V), .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B), .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D),
-        .USE_HARD_RECONSTRUCTION_OUTPUT(USE_HARD_RECONSTRUCTION_OUTPUT)
+        .FROZEN_U(FROZEN_U)
     ) u_frame5 (
         .clk(clk), .rst_n(rst_n), .llr_valid(llr_valid_5), .llr_in(llr_in),
         .llr_addr(llr_addr), .decode_start(decode_start[5]),
@@ -118,10 +95,7 @@ module parallel_scl_decoder_top_8frame_interleaved #(
     );
 
     parallel_scl_decoder_top #(
-        .FROZEN_V(FROZEN_V), .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B), .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D),
-        .USE_HARD_RECONSTRUCTION_OUTPUT(USE_HARD_RECONSTRUCTION_OUTPUT)
+        .FROZEN_U(FROZEN_U)
     ) u_frame6 (
         .clk(clk), .rst_n(rst_n), .llr_valid(llr_valid_6), .llr_in(llr_in),
         .llr_addr(llr_addr), .decode_start(decode_start[6]),
@@ -129,10 +103,7 @@ module parallel_scl_decoder_top_8frame_interleaved #(
     );
 
     parallel_scl_decoder_top #(
-        .FROZEN_V(FROZEN_V), .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B), .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D),
-        .USE_HARD_RECONSTRUCTION_OUTPUT(USE_HARD_RECONSTRUCTION_OUTPUT)
+        .FROZEN_U(FROZEN_U)
     ) u_frame7 (
         .clk(clk), .rst_n(rst_n), .llr_valid(llr_valid_7), .llr_in(llr_in),
         .llr_addr(llr_addr), .decode_start(decode_start[7]),

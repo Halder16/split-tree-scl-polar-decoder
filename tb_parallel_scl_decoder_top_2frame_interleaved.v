@@ -15,22 +15,25 @@ module tb_parallel_scl_decoder_top_2frame_interleaved;
     localparam LOG2_NSUB = `LOG2_NSUB;
     localparam LLR_W     = `LLR_WIDTH;
 
-    localparam [N-1:0]     FROZEN_V      = 32'heee8e888;
-    localparam [N_SUB-1:0] FROZEN_MASK_A = 8'h88;
-    localparam [N_SUB-1:0] FROZEN_MASK_B = 8'he8;
-    localparam [N_SUB-1:0] FROZEN_MASK_C = 8'he8;
-    localparam [N_SUB-1:0] FROZEN_MASK_D = 8'hee;
 
     localparam signed [LLR_W-1:0] LLR_POS =  16'sh1000;
     localparam signed [LLR_W-1:0] LLR_NEG = -16'sh1000;
     localparam CLK_HALF = 5;
 
+    // FREE_V[j] = position of info[j] in the encoder input u*B_N.
+    localparam [N-1:0] FROZEN_SET = `FROZEN_U;
     integer FREE_V [0:K-1];
+    integer fv_i, fv_n, fv_b;
     initial begin
-        FREE_V[0]  = 0;  FREE_V[1]  = 1;  FREE_V[2]  = 2;  FREE_V[3]  = 4;
-        FREE_V[4]  = 5;  FREE_V[5]  = 6;  FREE_V[6]  = 8;  FREE_V[7]  = 9;
-        FREE_V[8]  = 10; FREE_V[9]  = 12; FREE_V[10] = 16; FREE_V[11] = 17;
-        FREE_V[12] = 18; FREE_V[13] = 20; FREE_V[14] = 24; FREE_V[15] = 28;
+        fv_n = 0;
+        for (fv_i = 0; fv_i < N; fv_i = fv_i + 1)
+            if (!((FROZEN_SET >> fv_i) & 1'b1)) begin
+                FREE_V[fv_n] = 0;   // bit-reverse fv_i
+                for (fv_b = 0; fv_b < LOG2_N; fv_b = fv_b + 1)
+                    if ((fv_i >> fv_b) & 1)
+                        FREE_V[fv_n] = FREE_V[fv_n] | (1 << (LOG2_N - 1 - fv_b));
+                fv_n = fv_n + 1;
+            end
     end
 
     reg                         clk;
@@ -50,13 +53,7 @@ module tb_parallel_scl_decoder_top_2frame_interleaved;
     integer pass_count;
     integer fail_count;
 
-    parallel_scl_decoder_top_2frame_interleaved #(
-        .FROZEN_V(FROZEN_V),
-        .FROZEN_MASK_A(FROZEN_MASK_A),
-        .FROZEN_MASK_B(FROZEN_MASK_B),
-        .FROZEN_MASK_C(FROZEN_MASK_C),
-        .FROZEN_MASK_D(FROZEN_MASK_D)
-    ) dut (
+    parallel_scl_decoder_top_2frame_interleaved dut (
         .clk(clk),
         .rst_n(rst_n),
         .frame_sel(frame_sel),
@@ -122,22 +119,6 @@ module tb_parallel_scl_decoder_top_2frame_interleaved;
         end
     endtask
 
-    task compute_expected;
-        input  [N-1:0] v;
-        output [K-1:0] expected;
-        reg [N-1:0] u_hat;
-        integer i, br, blk, pos, idx;
-        begin
-            for (i = 0; i < N; i = i + 1) begin
-                br  = bit_rev5(i);
-                blk = br >> LOG2_NSUB;
-                pos = bit_rev3(br & (N_SUB - 1));
-                idx = pos + blk * N_SUB;
-                u_hat[i] = v[idx];
-            end
-            expected = u_hat[K-1:0];
-        end
-    endtask
 
     task apply_reset;
         begin
@@ -187,8 +168,8 @@ module tb_parallel_scl_decoder_top_2frame_interleaved;
 
             encode_codeword(info0, v0, x0);
             encode_codeword(info1, v1, x1);
-            compute_expected(v0, expected0);
-            compute_expected(v1, expected1);
+            expected0 = info0;
+            expected1 = info1;
 
             for (j = 0; j < N; j = j + 1) begin
                 llr_buf_0[j] = (x0[j] == 1'b0) ? LLR_POS : LLR_NEG;
@@ -230,8 +211,8 @@ module tb_parallel_scl_decoder_top_2frame_interleaved;
     endtask
 
     initial begin
-        $dumpfile("tb_parallel_scl_decoder_top_2frame_interleaved.vcd");
-        $dumpvars(0, tb_parallel_scl_decoder_top_2frame_interleaved);
+        if ($test$plusargs("vcd")) $dumpfile("tb_parallel_scl_decoder_top_2frame_interleaved.vcd");
+        if ($test$plusargs("vcd")) $dumpvars(0, tb_parallel_scl_decoder_top_2frame_interleaved);
 
         pass_count = 0;
         fail_count = 0;

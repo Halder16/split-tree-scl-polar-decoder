@@ -2,44 +2,11 @@
 // tb_parallel_scl_decoder_top.v  -  Codeword-only testbench
 //
 // Configuration follows polar_params.vh.
-//   FROZEN_V      = 32'heee8e888  (v-domain frozen mask; 1 = frozen)
-//   FROZEN_MASK_A = 8'h88   (v[0..7]   frozen pattern)
-//   FROZEN_MASK_B = 8'he8   (v[8..15]  frozen pattern)
-//   FROZEN_MASK_C = 8'he8   (v[16..23] frozen pattern)
-//   FROZEN_MASK_D = 8'hee   (v[24..31] frozen pattern)
 //
-// ── Encoding flow ─────────────────────────────────────────────────────────────
-//
-//   1. Choose K=16 information bits  info[15:0].
-//
-//   2. Build the u word (N=32 bits):
-//        Free v-positions (FROZEN_V[i]==0, i=0..31):
-//          {0,1,2,4,5,6,8,9,10,12,16,17,18,20,24,28}  (16 positions)
-//        v[FREE_V[j]] = info[j]   for j=0..15
-//        v[frozen positions]      = 0
-//        u[bit_rev5(i)]           = v[i]
-//
-//   3. Polar-encode:  x = butterfly(v)    (standard F^⊗n, in-place XOR)
-//
-//   4. Map x bits to noiseless LLRs:
-//        llr[i] = +LLR_POS  if x[i]==0
-//        llr[i] = +LLR_NEG  if x[i]==1
-//
-//   5. Load LLRs, pulse decode_start, wait for decode_done.
-//
-// ── Expected output ───────────────────────────────────────────────────────────
-//
-//   The top-level uses identity channel_order (order[k]=k), so:
-//     info_bits = u_hat[K-1:0]
-//   where u_hat is produced by bit_rev_reorder:
-//     for i in 0..N-1:
-//       br          = bit_rev5(i)
-//       blk         = br >> LOG2_NSUB          (upper 2 bits)
-//       pos         = bit_rev3(br & (N_SUB-1)) (lower 3 bits, reversed)
-//       u_hat[i]    = v_flat[pos + blk*N_SUB]
-//     v_flat = {v[31:24], v[23:16], v[15:8], v[7:0]}  (= v[31:0])
-//   Therefore u_hat[i] = v[bit_rev3(bit_rev5(i) & 7) + (bit_rev5(i)>>3)*8]
-//   and info_bits[k] = u_hat[k] for k=0..K-1.
+//   u[free position j] = info[j], frozen positions = 0
+//   x = u * B_N * F^(kron n)   (bit reversal, then in-place XOR butterfly)
+//   LLR = +4.0 for x=0, -4.0 for x=1
+//   expected info_bits = info
 //
 // ── Test suite ────────────────────────────────────────────────────────────────
 //   TC1  : info = 16'h0000  (all-zero information word)
@@ -72,11 +39,6 @@ module tb_parallel_scl_decoder_top;
     localparam L         = `LIST_SIZE;
     localparam LLR_W     = `LLR_WIDTH;  // 16
 
-    localparam [N-1:0]     FROZEN_V      = 32'heee8e888;
-    localparam [N_SUB-1:0] FROZEN_MASK_A = 8'h88;
-    localparam [N_SUB-1:0] FROZEN_MASK_B = 8'he8;
-    localparam [N_SUB-1:0] FROZEN_MASK_C = 8'he8;
-    localparam [N_SUB-1:0] FROZEN_MASK_D = 8'hee;
 
     // Noiseless LLR magnitude: 4.0 in Q5.10 = 4096
     localparam signed [LLR_W-1:0] LLR_POS =  16'sh1000;  // x=0 -> LLR > 0
@@ -94,12 +56,20 @@ module tb_parallel_scl_decoder_top;
     //  fv:  0  0  0  1  0  1  1  1  0  1  1  1  0  1  1  1
     //      -> 16,17,18,20,24,28 are free in upper 16
     // Total 16 free positions, ordered by index:
+    // FREE_V[j] = position of info[j] in the encoder input u*B_N.
+    localparam [N-1:0] FROZEN_SET = `FROZEN_U;
     integer FREE_V [0:K-1];
+    integer fv_i, fv_n, fv_b;
     initial begin
-        FREE_V[0]  = 0;  FREE_V[1]  = 1;  FREE_V[2]  = 2;  FREE_V[3]  = 4;
-        FREE_V[4]  = 5;  FREE_V[5]  = 6;  FREE_V[6]  = 8;  FREE_V[7]  = 9;
-        FREE_V[8]  = 10; FREE_V[9]  = 12; FREE_V[10] = 16; FREE_V[11] = 17;
-        FREE_V[12] = 18; FREE_V[13] = 20; FREE_V[14] = 24; FREE_V[15] = 28;
+        fv_n = 0;
+        for (fv_i = 0; fv_i < N; fv_i = fv_i + 1)
+            if (!((FROZEN_SET >> fv_i) & 1'b1)) begin
+                FREE_V[fv_n] = 0;   // bit-reverse fv_i
+                for (fv_b = 0; fv_b < LOG2_N; fv_b = fv_b + 1)
+                    if ((fv_i >> fv_b) & 1)
+                        FREE_V[fv_n] = FREE_V[fv_n] | (1 << (LOG2_N - 1 - fv_b));
+                fv_n = fv_n + 1;
+            end
     end
 
     // =========================================================================
@@ -117,13 +87,7 @@ module tb_parallel_scl_decoder_top;
     // =========================================================================
     // DUT instantiation
     // =========================================================================
-    parallel_scl_decoder_top #(
-        .FROZEN_V      (FROZEN_V),
-        .FROZEN_MASK_A (FROZEN_MASK_A),
-        .FROZEN_MASK_B (FROZEN_MASK_B),
-        .FROZEN_MASK_C (FROZEN_MASK_C),
-        .FROZEN_MASK_D (FROZEN_MASK_D)
-    ) dut (
+    parallel_scl_decoder_top dut (
         .clk          (clk),
         .rst_n        (rst_n),
         .llr_valid    (llr_valid),
@@ -208,36 +172,6 @@ module tb_parallel_scl_decoder_top;
         end
     endtask
 
-    // =========================================================================
-    // compute_expected
-    //   Mirrors bit_rev_reorder.v with identity channel_order (order[k]=k).
-    //
-    //   v_flat = v[31:0]  (bits_D=v[31:24], bits_C=v[23:16],
-    //                      bits_B=v[15:8],  bits_A=v[7:0])
-    //   For i = 0..N-1:
-    //     br       = bit_rev5(i)
-    //     blk      = br[4:3]            (= br >> LOG2_NSUB, upper 2 bits)
-    //     pos      = bit_rev3(br[2:0])  (= bitr_N4[br % N_SUB])
-    //     u_hat[i] = v_flat[pos + blk*N_SUB]
-    //              = v[pos + blk*8]
-    //   info_bits[k] = u_hat[k]  for k=0..K-1
-    // =========================================================================
-    task compute_expected;
-        input  [N-1:0] v;
-        output [K-1:0] expected;
-        reg [N-1:0] u_hat;
-        integer i, br, blk, pos, idx;
-        begin
-            for (i = 0; i < N; i = i + 1) begin
-                br  = bit_rev5(i);
-                blk = br >> LOG2_NSUB;                    // top 2 bits
-                pos = bit_rev3(br & (N_SUB - 1));         // bitr3 of bottom 3 bits
-                idx = pos + blk * N_SUB;
-                u_hat[i] = v[idx];
-            end
-            expected = u_hat[K-1:0];
-        end
-    endtask
 
     // =========================================================================
     // apply_reset: assert rst_n low for 4 cycles then release
@@ -367,7 +301,7 @@ module tb_parallel_scl_decoder_top;
                 llr_buf[j] = (x_word[j] == 1'b0) ? LLR_POS : LLR_NEG;
 
             // Compute expected output via RTL model
-            compute_expected(v_word, expected);
+            expected = info;
 
             // Run
             stream_and_decode(timed_out);
@@ -433,7 +367,7 @@ module tb_parallel_scl_decoder_top;
                 apply_reset;
                 fill_random_info(info);
                 encode_codeword(info, v_word, x_word);
-                compute_expected(v_word, expected);
+                expected = info;
 
                 for (j = 0; j < N; j = j + 1) begin
                     tx_symbol = (x_word[j] == 1'b0) ? 1.0 : -1.0;
@@ -470,8 +404,8 @@ module tb_parallel_scl_decoder_top;
     // Test execution
     // =========================================================================
     initial begin
-        $dumpfile("tb_parallel_scl_decoder_top.vcd");
-        $dumpvars(0, tb_parallel_scl_decoder_top);
+        if ($test$plusargs("vcd")) $dumpfile("tb_parallel_scl_decoder_top.vcd");
+        if ($test$plusargs("vcd")) $dumpvars(0, tb_parallel_scl_decoder_top);
 
         pass_count = 0;
         fail_count = 0;

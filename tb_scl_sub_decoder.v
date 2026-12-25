@@ -148,8 +148,7 @@ module tb_scl_sub_decoder;
         .LOG2_L2    (LOG2_L2),
         .W          (W),
         .PMW        (PMW),
-        .FROZEN_MASK(FROZEN_MASK),
-        .USE_EXACT_PREFIX_METRIC(1)
+        .FROZEN_MASK(FROZEN_MASK)
     ) dut (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -162,6 +161,8 @@ module tb_scl_sub_decoder;
         .leaf_llr_flat   (leaf_llr_flat),
         .path_metric_flat(path_metric_flat),
         .path_active     (path_active),
+        .fork_slot_flat  (),
+        .fork_valid      (),
         .set_surviving   (set_surviving),
         .surviving       (surviving),
         .decoded_bits    (decoded_bits)
@@ -427,8 +428,8 @@ module tb_scl_sub_decoder;
     // Test execution
     // =========================================================================
     initial begin
-        $dumpfile("tb_scl_sub_decoder.vcd");
-        $dumpvars(0, tb_scl_sub_decoder);
+        if ($test$plusargs("vcd")) $dumpfile("tb_scl_sub_decoder.vcd");
+        if ($test$plusargs("vcd")) $dumpvars(0, tb_scl_sub_decoder);
 
         pass_count = 0;
         fail_count = 0;

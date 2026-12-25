@@ -5,7 +5,7 @@
 // The FPGA waits for:
 //   0xAA, 32 payload bytes, 0x55
 // and replies:
-//   0xBB, u_hat[7:0], u_hat[15:8], 0x55
+//   0xBB, info_bits[7:0], info_bits[15:8], 0x55
 //
 // The payload bytes are signed int8 LLRs in order LLR[0]..LLR[31]. They are
 // shifted into the existing decoder as signed 16-bit fixed-point values.
@@ -119,9 +119,7 @@ module zybo_esp32_uart_decoder_top #(
         .frame_error(frame_error)
     );
 
-    parallel_scl_decoder_top #(
-        .USE_HARD_RECONSTRUCTION_OUTPUT(1)
-    ) u_decoder (
+    parallel_scl_decoder_top u_decoder (
         .clk(clk),
         .rst_n(rst_n),
         .llr_valid(dec_llr_valid),

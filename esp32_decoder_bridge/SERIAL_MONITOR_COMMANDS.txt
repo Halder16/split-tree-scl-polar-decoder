@@ -48,7 +48,7 @@ Packet sent to FPGA:
 Expected FPGA response:
   BB <u_hat low byte> <u_hat high byte> 55
 
-Expected good output for current hard-output demo mode:
+Expected good output:
   OK sent=1 mode=zero u_hat=0x0000 raw=BB 00 00 55
 
 If you see TIMEOUT:
@@ -125,9 +125,8 @@ ESP32 GND          -> Zybo GND
 Do not connect the 3V3 rails for this demo.
 
 
-Important Demo Caveat
----------------------
-The FPGA currently instantiates parallel_scl_decoder_top with
-USE_HARD_RECONSTRUCTION_OUTPUT=1. The all-zero/noiseless command z is a valid
-board-plumbing test. Noisy sweeps should still be labelled as plumbing/noise
-smoke tests, not final SCL BER/BLER performance.
+Note
+----
+The FPGA returns the output of the SCL decoder itself (info_bits[15:0]). z sends
+the all-zero codeword. a is not a codeword, so its result has no meaning beyond
+showing that the payload reached the decoder.

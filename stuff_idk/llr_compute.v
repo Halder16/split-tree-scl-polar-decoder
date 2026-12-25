@@ -61,8 +61,11 @@ module g_node #(
     // Saturating adder
     wire signed [W:0] sum_ext = {signed_a[W-1], signed_a} + {llr_b[W-1], llr_b};
 
-    assign llr_out = sum_ext[W] != sum_ext[W-1]          // overflow?
-                   ? (sum_ext[W] ? `LLR_MIN : `LLR_MAX)  // saturate
+    // Saturate to +/-(2^(W-1) - 1). The most negative code must never appear:
+    // negating it overflows, which turns a very confident 1 into a 0.
+    localparam signed [W:0] LIM = (1 <<< (W-1)) - 1;
+    assign llr_out = (sum_ext >  LIM) ?  LIM[W-1:0]
+                   : (sum_ext < -LIM) ? -LIM[W-1:0]
                    : sum_ext[W-1:0];
 endmodule
 
