@@ -69,7 +69,7 @@ static void flush_fpga_rx() {
 
 static void make_zero_llrs(int8_t llrs[32]) {
   // Positive LLR means received bit is confidently 0.
-  // This should decode to u_hat=0x0000 in the current hard-output demo mode.
+  // This should decode to u_hat=0x0000.
   for (int i = 0; i < 32; i++) {
     llrs[i] = 64;
   }

@@ -49,12 +49,20 @@ module tb_zybo_esp32_uart_decoder_top;
     integer pass_count;
     integer fail_count;
 
+    // FREE_V[j] = position of info[j] in the encoder input u*B_N.
+    localparam [N-1:0] FROZEN_SET = `FROZEN_U;
     integer FREE_V [0:K-1];
+    integer fv_i, fv_n, fv_b;
     initial begin
-        FREE_V[0]  = 0;  FREE_V[1]  = 1;  FREE_V[2]  = 2;  FREE_V[3]  = 4;
-        FREE_V[4]  = 5;  FREE_V[5]  = 6;  FREE_V[6]  = 8;  FREE_V[7]  = 9;
-        FREE_V[8]  = 10; FREE_V[9]  = 12; FREE_V[10] = 16; FREE_V[11] = 17;
-        FREE_V[12] = 18; FREE_V[13] = 20; FREE_V[14] = 24; FREE_V[15] = 28;
+        fv_n = 0;
+        for (fv_i = 0; fv_i < N; fv_i = fv_i + 1)
+            if (!((FROZEN_SET >> fv_i) & 1'b1)) begin
+                FREE_V[fv_n] = 0;   // bit-reverse fv_i
+                for (fv_b = 0; fv_b < LOG2_N; fv_b = fv_b + 1)
+                    if ((fv_i >> fv_b) & 1)
+                        FREE_V[fv_n] = FREE_V[fv_n] | (1 << (LOG2_N - 1 - fv_b));
+                fv_n = fv_n + 1;
+            end
     end
 
 `ifdef POST_SYNTH_SIM
@@ -137,23 +145,6 @@ module tb_zybo_esp32_uart_decoder_top;
         end
     endtask
 
-    task compute_expected;
-        input  [N-1:0] v_word;
-        output [K-1:0] expected;
-        integer i, br, blk, pos, idx;
-        reg [N-1:0] u_hat;
-        begin
-            u_hat = {N{1'b0}};
-            for (i = 0; i < N; i = i + 1) begin
-                br  = bit_rev5(i);
-                blk = br >> LOG2_NSUB;
-                pos = bit_rev3(br & (N_SUB - 1));
-                idx = pos + blk*N_SUB;
-                u_hat[i] = v_word[idx];
-            end
-            expected = u_hat[K-1:0];
-        end
-    endtask
 
     task uart_send_byte;
         input [7:0] data;
@@ -208,7 +199,7 @@ module tb_zybo_esp32_uart_decoder_top;
         reg [15:0] got;
         begin
             encode_codeword(info, v_word, x_word);
-            compute_expected(v_word, expected);
+            expected = info;
 
             uart_send_byte(8'hAA);
             for (i = 0; i < N; i = i + 1)
@@ -233,8 +224,8 @@ module tb_zybo_esp32_uart_decoder_top;
     endtask
 
     initial begin
-        $dumpfile("tb_zybo_esp32_uart_decoder_top.vcd");
-        $dumpvars(0, tb_zybo_esp32_uart_decoder_top);
+        if ($test$plusargs("vcd")) $dumpfile("tb_zybo_esp32_uart_decoder_top.vcd");
+        if ($test$plusargs("vcd")) $dumpvars(0, tb_zybo_esp32_uart_decoder_top);
 
         pass_count = 0;
         fail_count = 0;

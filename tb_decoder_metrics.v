@@ -587,8 +587,8 @@ module tb_decoder_metrics;
     endtask
 
     initial begin
-        $dumpfile("tb_decoder_metrics.vcd");
-        $dumpvars(0, tb_decoder_metrics);
+        if ($test$plusargs("vcd")) $dumpfile("tb_decoder_metrics.vcd");
+        if ($test$plusargs("vcd")) $dumpvars(0, tb_decoder_metrics);
 
         reset_all;
         clear_metric_counters;

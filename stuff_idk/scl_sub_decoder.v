@@ -21,10 +21,7 @@ module scl_sub_decoder #(
     parameter LOG2_L2= `LOG2_LIST2,
     parameter W      = `LLR_WIDTH,
     parameter PMW    = `PM_WIDTH,
-    parameter [N_SUB-1:0] FROZEN_MASK = {N_SUB{1'b0}},
-    // 0 = area-oriented Tao softplus metric update.
-    // 1 = legacy exact-prefix metric for tiny N_SUB debug runs; very LUT-heavy.
-    parameter USE_EXACT_PREFIX_METRIC = 0
+    parameter [N_SUB-1:0] FROZEN_MASK = {N_SUB{1'b0}}
 )(
     input  wire              clk,
     input  wire              rst_n,
@@ -41,6 +38,12 @@ module scl_sub_decoder #(
     output reg  [PMW*(2*L)-1:0] path_metric_flat,
     output reg  [(2*L)-1:0]     path_active,
 
+    // fork_slot[s] = slot holding "path s extended with bit 1" for this step;
+    // slot s itself holds the bit-0 extension. Valid while fork_valid[s] = 1.
+    output reg  [(2*L)*LOG2_L2-1:0] fork_slot_flat,
+    output reg  [(2*L)-1:0]     fork_valid,
+
+    // Several combined paths may keep the same slot, so entries may repeat.
     input  wire                   set_surviving,
     input  wire [L*LOG2_L2-1:0]   surviving,
 
@@ -48,9 +51,6 @@ module scl_sub_decoder #(
 );
 
     localparam L2 = 2*L;
-    localparam PREFIX_ENUM_LIMIT = (1 << N_SUB);
-
-    reg signed [W-1:0] channel_llr [0:N_SUB-1];
 
     function automatic [LOG2_L2-1:0] first_free_slot;
         input [(2*L)-1:0] active;
@@ -76,87 +76,6 @@ module scl_sub_decoder #(
             for (fi = 0; fi < 2*L; fi = fi + 1)
                 if (!active[fi])
                     has_free_slot = 1'b1;
-        end
-    endfunction
-
-    function automatic [LSUB-1:0] bit_reverse;
-        input [LSUB-1:0] x;
-        integer bi;
-        begin
-            for (bi = 0; bi < LSUB; bi = bi + 1)
-                bit_reverse[bi] = x[LSUB-1-bi];
-        end
-    endfunction
-
-    function automatic signed [PMW-1:0] metric_softplus;
-        input signed [W-1:0] x;
-        reg signed [PMW-1:0] x_ext;
-        reg signed [W-1:0] one_fp;
-        begin
-            one_fp = 1 <<< `LLR_FRAC;
-            x_ext = {{(PMW-W){x[W-1]}}, x};
-            if (x <= -one_fp)
-                metric_softplus = 0;
-            else if (x >= one_fp)
-                metric_softplus = x_ext;
-            else
-                metric_softplus = (x_ext + (1 <<< `LLR_FRAC)) >>> 1;
-        end
-    endfunction
-
-    function automatic signed [PMW-1:0] exact_prefix_metric;
-        input [N_SUB-1:0] prefix_bits;
-        input [LSUB-1:0] upto_phi;
-        reg [N_SUB-1:0] vtmp;
-        reg [N_SUB-1:0] xtmp;
-        reg signed [PMW-1:0] best_metric;
-        reg signed [PMW-1:0] cand_metric;
-        integer mask;
-        integer max_mask;
-        integer i;
-        integer stage;
-        integer stride;
-        integer ii;
-        integer jj;
-        begin
-            best_metric = {1'b0, {(PMW-1){1'b1}}};
-            max_mask = 1 << (N_SUB - upto_phi - 1);
-
-            for (mask = 0; mask < PREFIX_ENUM_LIMIT; mask = mask + 1) begin
-                if (mask < max_mask) begin
-                for (i = 0; i < N_SUB; i = i + 1) begin
-                    if (i <= upto_phi)
-                        vtmp[i] = prefix_bits[i];
-                    else if (FROZEN_MASK[i])
-                        vtmp[i] = 1'b0;
-                    else
-                        vtmp[i] = mask[i - upto_phi - 1];
-                end
-
-                for (stage = 0; stage < LSUB; stage = stage + 1) begin
-                    stride = 1 << stage;
-                    for (ii = 0; ii < N_SUB; ii = ii + (2*stride))
-                        for (jj = 0; jj < stride; jj = jj + 1)
-                            vtmp[ii+jj] = vtmp[ii+jj] ^ vtmp[ii+jj+stride];
-                end
-
-                for (i = 0; i < N_SUB; i = i + 1)
-                    xtmp[i] = vtmp[bit_reverse(i[LSUB-1:0])];
-
-                cand_metric = 0;
-                for (i = 0; i < N_SUB; i = i + 1) begin
-                    if (xtmp[i])
-                        cand_metric = cand_metric + metric_softplus(channel_llr[i]);
-                    else
-                        cand_metric = cand_metric + metric_softplus(-channel_llr[i]);
-                end
-
-                if (cand_metric < best_metric)
-                    best_metric = cand_metric;
-                end
-            end
-
-            exact_prefix_metric = best_metric;
         end
     endfunction
 
@@ -231,6 +150,7 @@ module scl_sub_decoder #(
     wire frozen_now;
     frozen_bit_rom #(
         .N_SUB(N_SUB),
+        .LSUB(LSUB),
         .FROZEN_MASK(FROZEN_MASK)
     ) u_frozen_rom (
         .clk(clk),
@@ -366,16 +286,18 @@ module scl_sub_decoder #(
         for (gl = 0; gl < L2; gl = gl + 1) begin : mem_mux
 
             // ── LLR write ──────────────────────────────────────────────────
+            // Select on copy_wr_en_r, not copy_active: the last copied word is
+            // written one cycle after copy_active drops. The engine is idle then.
             assign llr_wr_en[gl] = load_llr
-                       || (!copy_active && eng_wr_en  && (phys_path == gl[LOG2_L2-1:0]))
-                       || ( copy_active && copy_wr_en_r && (copy_dst == gl[LOG2_L2-1:0]));
+                       || (eng_wr_en    && (phys_path == gl[LOG2_L2-1:0]))
+                       || (copy_wr_en_r && (copy_dst == gl[LOG2_L2-1:0]));
 
             assign llr_wr_lam [gl] = load_llr   ? {(LSUB+1){1'b0}} :
-                                     copy_active ? copy_wr_lam_r    : eng_wr_lam;
+                                     copy_wr_en_r ? copy_wr_lam_r    : eng_wr_lam;
             assign llr_wr_beta[gl] = load_llr   ? llr_load_addr     :
-                                     copy_active ? copy_wr_beta_r   : eng_wr_beta;
+                                     copy_wr_en_r ? copy_wr_beta_r   : eng_wr_beta;
             assign llr_wr_data[gl] = load_llr   ? llr_in            :
-                                     copy_active ? copy_wr_data_r   : eng_wr_data;
+                                     copy_wr_en_r ? copy_wr_data_r   : eng_wr_data;
 
             // ── LLR read ───────────────────────────────────────────────────
             assign llr_rd_lam [gl] = copy_active
@@ -455,7 +377,6 @@ module scl_sub_decoder #(
     reg signed [PMW-1:0] old_metric;
     reg signed [PMW-1:0] metric_bit0;
     reg signed [PMW-1:0] metric_bit1;
-    reg [N_SUB-1:0]      prefix_bits_tmp;
     reg [LOG2_L2-1:0]    fork_slot_sel;
 
     always @(posedge clk or negedge rst_n) begin
@@ -474,6 +395,8 @@ module scl_sub_decoder #(
             copy_c_rd_issued  <= 0;
             c_update_did_fork <= 0;
             fork_created      <= 0;
+            fork_valid        <= 0;
+            fork_slot_flat    <= 0;
             cbit_wr_orig_en   <= 0;
             cbit_wr_fork_en   <= 0;
             orig_phys         <= 0;
@@ -484,9 +407,6 @@ module scl_sub_decoder #(
                 decoded_bits[li*N_SUB +: N_SUB] <= 0;
             end
         end else begin
-            if (load_llr)
-                channel_llr[llr_load_addr] <= llr_in;
-
             step_done         <= 0;
             eng_start         <= 0;
             cu_start          <= 0;
@@ -499,8 +419,9 @@ module scl_sub_decoder #(
                 // ── IDLE ────────────────────────────────────────────────────
                 S_IDLE: begin
                     if (step_start) begin
-                        phi_r    <= phi;
-                        cur_path <= 0;
+                        phi_r      <= phi;
+                        cur_path   <= 0;
+                        fork_valid <= 0;
                         if (phi == 0) begin
                             // BUG1 FIX: set fork_offset=1 explicitly here so it
                             // does not capture the stale num_active=L from the
@@ -549,19 +470,9 @@ module scl_sub_decoder #(
 
                 // ── METRIC_UPD ───────────────────────────────────────────────
                 S_METRIC_UPD: begin
-                    old_metric = path_metric_flat[phys_path*PMW +: PMW];
-                    if (USE_EXACT_PREFIX_METRIC && N_SUB <= 8) begin
-                        prefix_bits_tmp = decoded_bits[phys_path*N_SUB +: N_SUB];
-                        prefix_bits_tmp[phi_r] = 1'b0;
-                        metric_bit0 = exact_prefix_metric(prefix_bits_tmp, phi_r);
-                        prefix_bits_tmp[phi_r] = 1'b1;
-                        metric_bit1 = exact_prefix_metric(prefix_bits_tmp, phi_r);
-                        leaf_llr_flat[phys_path*W +: W] <= clamp_metric_diff(metric_bit1 - metric_bit0);
-                    end else begin
-                        metric_bit0 = old_metric + sp_neg;
-                        metric_bit1 = old_metric + sp_pos;
-                    end
-
+                    old_metric  = path_metric_flat[phys_path*PMW +: PMW];
+                    metric_bit0 = old_metric + sp_neg;
+                    metric_bit1 = old_metric + sp_pos;
                     if (frozen_now) begin
                         // Frozen bit → force 0, update metric
                         path_metric_flat[phys_path*PMW +: PMW] <= metric_bit0;
@@ -600,6 +511,8 @@ module scl_sub_decoder #(
                             leaf_llr_flat[fork_slot_sel*W +: W] <=
                                 clamp_metric_diff(metric_bit1 - metric_bit0);
                             path_active[fork_slot_sel] <= 1'b1;
+                            fork_slot_flat[phys_path*LOG2_L2 +: LOG2_L2] <= fork_slot_sel;
+                            fork_valid[phys_path] <= 1'b1;
                             slot_map[cur_path[LOG2_L2-1:0] + fork_offset[LOG2_L2-1:0]] <=
                                 fork_slot_sel;
 
@@ -694,7 +607,10 @@ module scl_sub_decoder #(
                         copy_c_wr_en_r   <= 1;
                         copy_c_wr_lam_r  <= copy_c_lam;
                         copy_c_wr_idx_r  <= copy_c_idx;
-                        copy_c_wr_data_r <= copy_c_rd_data_r;
+                        // The fork differs from its parent in the current bit:
+                        // keep 1 there instead of copying the parent's 0.
+                        copy_c_wr_data_r <= (copy_c_lam == LSUB && copy_c_idx == phi_r[0])
+                                            ? 1'b1 : copy_c_rd_data_r;
                         copy_c_rd_issued <= 0;
 
                         if (copy_c_idx + 1 < copy_c_size) begin
@@ -767,9 +683,11 @@ module scl_sub_decoder #(
                     state     <= S_SURVIVE;
                 end
 
-                // ── SURVIVE: wait for combiner to send surviving indices ───────
+                // ── SURVIVE: hold step_done until the combiner answers ────────
+                // step_done must drop together with the answer, or the combiner
+                // would see it again and process the same step twice.
                 S_SURVIVE: begin
-                    step_done <= 1;
+                    step_done <= !set_surviving;
                     if (set_surviving) begin
                         begin : pa_reset
                             reg [(2*L)-1:0] new_active;
@@ -777,9 +695,12 @@ module scl_sub_decoder #(
                             integer surv_cnt;
                             new_active = 0;
                             surv_cnt   = 0;
+                            // Give each distinct slot one logical path. A slot
+                            // shared by two combined paths must be extended once.
                             for (ai = 0; ai < L; ai = ai + 1) begin
-                                if (path_active[surviving[ai*LOG2_L2 +: LOG2_L2]]) begin
-                                    slot_map[ai] <= surviving[ai*LOG2_L2 +: LOG2_L2];
+                                if (path_active[surviving[ai*LOG2_L2 +: LOG2_L2]] &&
+                                    !new_active[surviving[ai*LOG2_L2 +: LOG2_L2]]) begin
+                                    slot_map[surv_cnt] <= surviving[ai*LOG2_L2 +: LOG2_L2];
                                     new_active[surviving[ai*LOG2_L2 +: LOG2_L2]] = 1'b1;
                                     surv_cnt = surv_cnt + 1;
                                 end
@@ -787,8 +708,6 @@ module scl_sub_decoder #(
                             path_active <= new_active;
                             num_active <= surv_cnt;
                         end
-                        state <= S_IDLE;
-                    end else if (phi_r == N_SUB - 1) begin
                         state <= S_IDLE;
                     end
                 end

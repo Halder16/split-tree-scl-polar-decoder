@@ -52,7 +52,10 @@ module tb_decoder_axi_lite_wrapper;
     reg         s_axi_rready;
 
     reg signed [LLR_W-1:0] llr_buf [0:N-1];
+    // FREE_V[j] = position of info[j] in the encoder input u*B_N.
+    localparam [N-1:0] FROZEN_SET = `FROZEN_U;
     integer FREE_V [0:K-1];
+    integer fv_i, fv_n, fv_b;
     integer pass_count;
     integer fail_count;
 
@@ -82,10 +85,15 @@ module tb_decoder_axi_lite_wrapper;
     always #5 clk = ~clk;
 
     initial begin
-        FREE_V[0]  = 0;  FREE_V[1]  = 1;  FREE_V[2]  = 2;  FREE_V[3]  = 4;
-        FREE_V[4]  = 5;  FREE_V[5]  = 6;  FREE_V[6]  = 8;  FREE_V[7]  = 9;
-        FREE_V[8]  = 10; FREE_V[9]  = 12; FREE_V[10] = 16; FREE_V[11] = 17;
-        FREE_V[12] = 18; FREE_V[13] = 20; FREE_V[14] = 24; FREE_V[15] = 28;
+        fv_n = 0;
+        for (fv_i = 0; fv_i < N; fv_i = fv_i + 1)
+            if (!((FROZEN_SET >> fv_i) & 1'b1)) begin
+                FREE_V[fv_n] = 0;   // bit-reverse fv_i
+                for (fv_b = 0; fv_b < LOG2_N; fv_b = fv_b + 1)
+                    if ((fv_i >> fv_b) & 1)
+                        FREE_V[fv_n] = FREE_V[fv_n] | (1 << (LOG2_N - 1 - fv_b));
+                fv_n = fv_n + 1;
+            end
     end
 
     function automatic [LOG2_N-1:0] bit_rev_n;
@@ -137,22 +145,6 @@ module tb_decoder_axi_lite_wrapper;
         end
     endtask
 
-    task compute_expected;
-        input  [N-1:0] v;
-        output [K-1:0] expected;
-        reg [N-1:0] u_hat;
-        integer i, br, blk, pos, idx;
-        begin
-            for (i = 0; i < N; i = i + 1) begin
-                br  = bit_rev_n(i);
-                blk = br >> LOG2_NSUB;
-                pos = bit_rev_sub(br & (N_SUB - 1));
-                idx = pos + blk * N_SUB;
-                u_hat[i] = v[idx];
-            end
-            expected = u_hat[K-1:0];
-        end
-    endtask
 
     task apply_reset;
         begin
@@ -253,7 +245,7 @@ module tb_decoder_axi_lite_wrapper;
             apply_reset;
 
             encode_codeword(info, v_word, x_word);
-            compute_expected(v_word, expected);
+            expected = info;
             for (j = 0; j < N; j = j + 1)
                 llr_buf[j] = (x_word[j] == 1'b0) ? LLR_POS : LLR_NEG;
 
@@ -301,8 +293,8 @@ module tb_decoder_axi_lite_wrapper;
     endtask
 
     initial begin
-        $dumpfile("tb_decoder_axi_lite_wrapper.vcd");
-        $dumpvars(0, tb_decoder_axi_lite_wrapper);
+        if ($test$plusargs("vcd")) $dumpfile("tb_decoder_axi_lite_wrapper.vcd");
+        if ($test$plusargs("vcd")) $dumpvars(0, tb_decoder_axi_lite_wrapper);
 
         pass_count = 0;
         fail_count = 0;

@@ -20,12 +20,13 @@
 
 module frozen_bit_rom #(
     parameter N_SUB = `N_SUB,
+    parameter LSUB  = `LOG2_NSUB,
     // N_SUB-bit vector; bit [i] corresponds to sub-block position i.
     // Replace with computed mask from channel polarization analysis.
     parameter [N_SUB-1:0] FROZEN_MASK = {N_SUB{1'b0}}   // placeholder: all info
 )(
     input  wire                 clk,
-    input  wire [`ADDR_SUB-1:0] phi,    // 0..N_SUB-1
+    input  wire [LSUB-1:0] phi,    // 0..N_SUB-1
     output reg                  frozen  // 1 = frozen
 );
     (* rom_style = "block", ram_style = "block" *)

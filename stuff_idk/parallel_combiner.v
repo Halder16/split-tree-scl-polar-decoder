@@ -54,18 +54,26 @@ module parallel_combiner #(
     input  wire [W*(2*L)-1:0]   llr_A_flat,
     input  wire [PMW*(2*L)-1:0] met_A_flat,
     input  wire [(2*L)-1:0]     act_A,
+    input  wire [(2*L)*LOG2_L2-1:0] fork_A,      // slot -> slot of its bit-1 fork
+    input  wire [(2*L)-1:0]     fork_vld_A,
 
     input  wire [W*(2*L)-1:0]   llr_B_flat,
     input  wire [PMW*(2*L)-1:0] met_B_flat,
     input  wire [(2*L)-1:0]     act_B,
+    input  wire [(2*L)*LOG2_L2-1:0] fork_B,      // slot -> slot of its bit-1 fork
+    input  wire [(2*L)-1:0]     fork_vld_B,
 
     input  wire [W*(2*L)-1:0]   llr_C_flat,
     input  wire [PMW*(2*L)-1:0] met_C_flat,
     input  wire [(2*L)-1:0]     act_C,
+    input  wire [(2*L)*LOG2_L2-1:0] fork_C,      // slot -> slot of its bit-1 fork
+    input  wire [(2*L)-1:0]     fork_vld_C,
 
     input  wire [W*(2*L)-1:0]   llr_D_flat,
     input  wire [PMW*(2*L)-1:0] met_D_flat,
     input  wire [(2*L)-1:0]     act_D,
+    input  wire [(2*L)*LOG2_L2-1:0] fork_D,      // slot -> slot of its bit-1 fork
+    input  wire [(2*L)-1:0]     fork_vld_D,
 
     // Surviving path maps (L entries, each LOG2_L2 bits wide)
     output reg               set_surviving,
@@ -102,7 +110,7 @@ module parallel_combiner #(
     reg [EXT_W:0]     num_ext;
 
     // ── Tao-style reconciliation FSM ─────────────────────────────────────
-    // PMC_PREP : register active-path masks for candidate generation.
+    // PMC_PREP : reset the combined-path table at the start of a frame.
     // PMC      : local/global path-metric candidate generation.
     // GS0 : first registered top-2 reduction, one quarter of candidates per lane.
     // GS1 : second registered top-2 reduction, merges the partial winners.
@@ -125,9 +133,7 @@ module parallel_combiner #(
     integer p, v0, v1, v2, v3;
     integer a_idx, b_idx, c_idx, d_idx;
     integer ext_cnt;
-    integer valid_count;
     reg a_bit, b_bit, c_bit, d_bit;
-    reg [2*L-1:0] active_A_r, active_B_r, active_C_r, active_D_r;
     reg [LOG2_L:0] p_idx;
     reg [3:0] combo_idx;
     reg [EXT_W:0] ext_cnt_r;
@@ -153,39 +159,6 @@ module parallel_combiner #(
     reg signed [PMW-1:0] gs_met [0:GS_PARTIAL-1];
     reg [GS_PARTIAL-1:0] gs_valid;
 
-    function automatic [LOG2_L2-1:0] nth_free_slot;
-        input [2*L-1:0] active;
-        input integer nth;
-        integer fi;
-        integer seen;
-        reg found;
-        begin
-            nth_free_slot = {LOG2_L2{1'b0}};
-            seen = 0;
-            found = 1'b0;
-            for (fi = 0; fi < 2*L; fi = fi + 1) begin
-                if (!active[fi] && !found) begin
-                    if (seen == nth) begin
-                        nth_free_slot = fi[LOG2_L2-1:0];
-                        found = 1'b1;
-                    end
-                    seen = seen + 1;
-                end
-            end
-        end
-    endfunction
-
-    // ── Bug A Fix: track the fork offset (= number of surviving paths) ────
-    // The sub-decoder forks bit=0 to slot `cur_path` and bit=1 to
-    // `cur_path + fork_offset` where fork_offset = num_active at step start.
-    // After set_surviving, num_active is reset to L and cp_*[p] = p.
-    // So for subsequent steps the new slot indices are:
-    //   bit=0 -> cp_X[p]      (unchanged)
-    //   bit=1 -> cp_X[p] + L  (not cp_X[p]*2 + 1!)
-    // Before the first set_surviving only path 0 is active (num_surv=1):
-    //   bit=0 -> 0, bit=1 -> 1  (same with either formula, but track it cleanly)
-    reg [LOG2_L2:0] num_surv;   // number of currently surviving paths (1 initially, then L)
-
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state         <= S_IDLE;
@@ -193,7 +166,6 @@ module parallel_combiner #(
             decode_done   <= 0;
             set_surviving <= 0;
             cp_valid      <= {{(L-1){1'b0}}, 1'b1};  // only path 0 active
-            num_surv      <= 1;
             phi_r         <= 0;
             frozen_quad_r <= 0;
             met_A_r       <= 0;
@@ -247,18 +219,15 @@ module parallel_combiner #(
                     end
                 end
 
-                // ── PMC_PREP: register active masks before enumeration ─────
+                // ── PMC_PREP: a new frame starts from one empty path ───────
                 S_PMC_PREP: begin
-                    active_A_r = 0;
-                    active_B_r = 0;
-                    active_C_r = 0;
-                    active_D_r = 0;
-                    for (p = 0; p < L; p = p + 1) begin
-                        if (cp_valid[p]) begin
-                            active_A_r[cp_A[p]] = 1'b1;
-                            active_B_r[cp_B[p]] = 1'b1;
-                            active_C_r[cp_C[p]] = 1'b1;
-                            active_D_r[cp_D[p]] = 1'b1;
+                    if (phi_r == 0) begin
+                        cp_valid <= {{(L-1){1'b0}}, 1'b1};
+                        for (p = 0; p < L; p = p + 1) begin
+                            cp_A[p] <= 0;
+                            cp_B[p] <= 0;
+                            cp_C[p] <= 0;
+                            cp_D[p] <= 0;
                         end
                     end
                     state <= S_PMC;
@@ -306,15 +275,13 @@ module parallel_combiner #(
                             c_bit = v2 ^ v3;
                             d_bit = v3;
 
-                            a_idx = a_bit ? nth_free_slot(active_A_r, p_idx) : cp_A[p_idx];
-                            b_idx = b_bit ? nth_free_slot(active_B_r, p_idx) : cp_B[p_idx];
-                            c_idx = c_bit ? nth_free_slot(active_C_r, p_idx) : cp_C[p_idx];
-                            d_idx = d_bit ? nth_free_slot(active_D_r, p_idx) : cp_D[p_idx];
+                            a_idx = a_bit ? fork_A[cp_A[p_idx]*LOG2_L2 +: LOG2_L2] : cp_A[p_idx];
+                            b_idx = b_bit ? fork_B[cp_B[p_idx]*LOG2_L2 +: LOG2_L2] : cp_B[p_idx];
+                            c_idx = c_bit ? fork_C[cp_C[p_idx]*LOG2_L2 +: LOG2_L2] : cp_C[p_idx];
+                            d_idx = d_bit ? fork_D[cp_D[p_idx]*LOG2_L2 +: LOG2_L2] : cp_D[p_idx];
 
-                            candidate_valid = (a_idx < 2*L && b_idx < 2*L &&
-                                               c_idx < 2*L && d_idx < 2*L &&
-                                               act_A_r[a_idx] && act_B_r[b_idx] &&
-                                               act_C_r[c_idx] && act_D_r[d_idx] &&
+                            candidate_valid = ((a_bit ? fork_vld_A[cp_A[p_idx]] : act_A_r[a_idx]) && (b_bit ? fork_vld_B[cp_B[p_idx]] : act_B_r[b_idx]) &&
+                                               (c_bit ? fork_vld_C[cp_C[p_idx]] : act_C_r[c_idx]) && (d_bit ? fork_vld_D[cp_D[p_idx]] : act_D_r[d_idx]) &&
                                                ext_cnt < MAX_EXT);
                         end
                     end
@@ -506,16 +473,12 @@ module parallel_combiner #(
 
                 // ── DSU_PACK: register survivor maps for sub-decoders ──────
                 S_DSU_PACK: begin
-                    valid_count = 0;
                     for (p = 0; p < L; p = p + 1) begin
-                        surv_A[p*LOG2_L2 +: LOG2_L2] <= cp_A[p];
-                        surv_B[p*LOG2_L2 +: LOG2_L2] <= cp_B[p];
-                        surv_C[p*LOG2_L2 +: LOG2_L2] <= cp_C[p];
-                        surv_D[p*LOG2_L2 +: LOG2_L2] <= cp_D[p];
-                        if (cp_valid[p])
-                            valid_count = valid_count + 1;
+                        surv_A[p*LOG2_L2 +: LOG2_L2] <= cp_valid[p] ? cp_A[p] : cp_A[0];
+                        surv_B[p*LOG2_L2 +: LOG2_L2] <= cp_valid[p] ? cp_B[p] : cp_B[0];
+                        surv_C[p*LOG2_L2 +: LOG2_L2] <= cp_valid[p] ? cp_C[p] : cp_C[0];
+                        surv_D[p*LOG2_L2 +: LOG2_L2] <= cp_valid[p] ? cp_D[p] : cp_D[0];
                     end
-                    num_surv      <= valid_count[LOG2_L2:0];
                     state <= S_DSU_SEND;
                 end
 
@@ -536,10 +499,10 @@ module parallel_combiner #(
                     best_D_idx <= cp_D[0];
                     // Pack surviving indices for each sub-decoder
                     for (p = 0; p < L; p = p + 1) begin
-                        surv_A[p*LOG2_L2 +: LOG2_L2] <= cp_A[p];
-                        surv_B[p*LOG2_L2 +: LOG2_L2] <= cp_B[p];
-                        surv_C[p*LOG2_L2 +: LOG2_L2] <= cp_C[p];
-                        surv_D[p*LOG2_L2 +: LOG2_L2] <= cp_D[p];
+                        surv_A[p*LOG2_L2 +: LOG2_L2] <= cp_valid[p] ? cp_A[p] : cp_A[0];
+                        surv_B[p*LOG2_L2 +: LOG2_L2] <= cp_valid[p] ? cp_B[p] : cp_B[0];
+                        surv_C[p*LOG2_L2 +: LOG2_L2] <= cp_valid[p] ? cp_C[p] : cp_C[0];
+                        surv_D[p*LOG2_L2 +: LOG2_L2] <= cp_valid[p] ? cp_D[p] : cp_D[0];
                     end
                     state <= S_FINAL_SEND;
                 end

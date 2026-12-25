@@ -12,8 +12,11 @@ p.LLR_FRAC = 10;
 p.LLR_POS = hex2dec('1000');   % +4.0 in Q5.10
 p.LLR_NEG = -hex2dec('1000');  % -4.0 in Q5.10
 p.LLR_MAX = 32767;
-p.LLR_MIN = -32768;
+p.LLR_MIN = -32767;
 
-p.FROZEN_V = uint32(hex2dec('EEE8E888'));
-p.FREE_V = [0 1 2 4 5 6 8 9 10 12 16 17 18 20 24 28];
+% FROZEN_U: bit i = 1 -> u(i) frozen, same value as `FROZEN_U in the Verilog.
+p.FROZEN_U = uint32(hex2dec('001717FF'));
+p.FREE_U = find(~bitget(p.FROZEN_U, 1:p.N)) - 1;
+% FREE_V(j): position of info bit j in the encoder input u*B_N.
+p.FREE_V = arrayfun(@(i) bit_rev(i, p.LOG2_N), p.FREE_U);
 end
